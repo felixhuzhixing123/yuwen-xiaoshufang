@@ -98,7 +98,7 @@ const store={
   set(k,v){try{localStorage.setItem(PREFIX+k,JSON.stringify(v));}catch(e){toast('本地存储已满，录音/照片可能过多','bad');}},
   del(k){localStorage.removeItem(PREFIX+k);}
 };
-const KEYS=['user','settings','attempts','wrong','stars','sessions','recordings','checkins','assignments','announcement','customQ','passlock','reports'];
+const KEYS=['user','settings','attempts','wrong','stars','sessions','recordings','checkins','assignments','announcement','customQ','passlock','reports','lastBackupAt'];
 function migrate(){
   if(!store.get('version')){
     const init={settings:{passcode:'8888',theme:'light',soundOn:true,classCode:'1234'},
@@ -932,6 +932,12 @@ function renderHomework(v){
       </div>
       <div class="small muted sync-status" style="margin-top:10px">${esc(syncStatusText())}</div>
       <div class="small muted" style="margin-top:4px">云端只保留最近 7 天的详细记录和录音音频，超期自动清理；本机记录不受影响。</div>
+      <details class="sync-adv">
+        <summary>高级：使用老师指定的云端存储（一般不用改）</summary>
+        <div class="field" style="margin-top:8px;max-width:520px"><label>云端地址（留空 = 默认公共云端）</label>
+          <input id="sync-base-join" value="${esc((CLOUD&&CLOUD.state().base)||'')}" placeholder="如 https://你的域名/kv/">
+          <div class="hint">当前使用：${esc(syncBaseText())}。老师如果换了自建云端，把地址填在这里再点“连接班级”。</div></div>
+      </details>
     </div>
     <div class="row-between wrap" style="margin-bottom:14px">
       <span class="small muted">当前学生：${esc(u.name||'')} · ${u.grade?u.grade+'年级':''}${u.term?termName(u.term):(u.grade?'':'未选年级')}</span>
@@ -2706,8 +2712,18 @@ function barsHTML(agg,labelFn){
 }
 
 /* --- 设置 --- */
+/* 备份提醒：超过 7 天没导出就在“设置与数据”里提示 */
+function backupTipText(){
+  const t=store.get('lastBackupAt',0);
+  if(!t)return '还没有备份过：建议现在导出一次 JSON，存到网盘或 U 盘。';
+  const d=new Date(t);
+  const txt=`上次备份：${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+  if(Date.now()-t>7*86400000)return '⚠ 已超过 7 天没有备份，建议现在导出 JSON 保存一份。'+txt;
+  return '✓ '+txt+'，建议每周备份一次。';
+}
 function tSettings(v){
   const st=store.get('settings',{});const ann=store.get('announcement');
+  const bkDue=!store.get('lastBackupAt',0)||(Date.now()-store.get('lastBackupAt',0)>7*86400000);
   v.innerHTML=`<div class="page-head"><h2>设置与数据</h2></div>
     <div class="grid" style="grid-template-columns:1fr 1fr;align-items:start">
       <div class="card">
@@ -2725,6 +2741,7 @@ function tSettings(v){
       <div class="card">
         <h3>题库与数据备份</h3>
         <p class="small muted" style="margin-bottom:12px">导出内容包含设置、题库、答题记录、作业等文字数据；录音与照片为浏览器二进制存储，不包含在 JSON 中。</p>
+        <div class="backup-tip${bkDue?' due':''}" id="backup-tip">${backupTipText()}</div>
         <div class="row wrap" style="gap:10px">
           <button class="btn btn-primary" id="s-export">${ICONS.download} 导出 JSON</button>
           <label class="btn btn-ghost" style="cursor:pointer">${ICONS.upload} 导入 JSON<input type="file" accept="application/json" hidden id="s-import"></label>
@@ -2751,6 +2768,8 @@ function tSettings(v){
     const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
     const a=document.createElement('a');a.href=URL.createObjectURL(blob);
     a.download=`语文小书房备份_${todayStr()}.json`;a.click();URL.revokeObjectURL(a.href);
+    store.set('lastBackupAt',Date.now());
+    const tip=$('#backup-tip');if(tip){tip.textContent=backupTipText();tip.classList.remove('due');}
   };
   $('#s-import').onchange=e=>{const f=e.target.files[0];if(!f)return;const rd=new FileReader();
     rd.onload=async()=>{try{const d=JSON.parse(rd.result);
@@ -2821,11 +2840,16 @@ function genRoomCode(){
   for(let i=0;i<6;i++)s+=A[Math.floor(Math.random()*A.length)];
   return s;
 }
+function syncBaseText(){
+  if(!CLOUD)return '默认云端';
+  try{const u=new URL(CLOUD.getBase());return u.host+(u.pathname&&u.pathname!=='/'?u.pathname.replace(/\/$/,''):'');}
+  catch(e){return '默认云端';}
+}
 function syncStatusText(){
   const s=syncSt();
   if(!s.room)return '还没有设置班级码。';
   if(!s.auto)return '班级码 '+s.room+'（同步未开启）';
-  return '已加密连接班级 '+s.room+(s.lastPush?' · 上次同步 '+fmtTime(Math.round((Date.now()-s.lastPush)/1000))+'前':'')+(s.lastErr?' · 上次出错：'+s.lastErr:'');
+  return '已加密连接班级 '+s.room+(s.dirty?' · 有改动待同步':'')+(s.lastPush?' · 上次同步 '+fmtTime(Math.round((Date.now()-s.lastPush)/1000))+'前':'')+(s.lastErr?' · 上次出错：'+s.lastErr:'');
 }
 /* 老师：把作业清单 + 公告整体上传 */
 async function cloudPushClass(silent,force){
@@ -2841,12 +2865,13 @@ async function cloudPushClass(silent,force){
       announcement:store.get('announcement')||null,
       removed:syncSt().removed||[]
     },{force:!!force});
-    if(res&&res.skipped){if(!silent)toast('内容没有变化，已跳过上传','good');return true;}
+    if(res&&res.skipped){CLOUD.setState({dirty:false});if(!silent)toast('内容没有变化，已跳过上传','good');return true;}
+    CLOUD.setState({dirty:false});
     if(!silent)toast('已加密上传到云端班级 '+syncRoom(),'good');
     refreshSyncStatus();
     return true;
   }catch(e){
-    CLOUD.setState({lastErr:e.message||'网络错误'});
+    CLOUD.setState({lastErr:e.message||'网络错误',dirty:true});
     if(!silent)toast('云端上传失败：'+(e.message||'网络错误'),'bad');
     refreshSyncStatus();
     return false;
@@ -2989,12 +3014,13 @@ async function cloudPushStudent(silent,force){
   if(!CLOUD||!syncOn())return false;
   try{
     const res=await CLOUD.pushStudent(syncRoom(),syncSid(),myCloudRecord(),{force:!!force});
+    CLOUD.setState({dirty:false});
     if(res&&res.skipped)return true;
     if(!silent)toast('学习记录已加密同步给老师','good');
     refreshSyncStatus();
     return true;
   }catch(e){
-    CLOUD.setState({lastErr:e.message||'网络错误'});
+    CLOUD.setState({lastErr:e.message||'网络错误',dirty:true});
     if(!silent)toast('上传失败：'+(e.message||'网络错误'),'bad');
     refreshSyncStatus();
     return false;
@@ -3070,6 +3096,8 @@ function ensureSyncTimer(){
     /* 学生端：每 90 秒拉一次新作业；页面切到后台时跳过，省云端请求次数 */
     syncTimer=setInterval(()=>{
       if(document.hidden)return;
+      /* 上次没传成功（断网等）→ 自动补传，不用学生手动操作 */
+      if(syncSt().dirty)cloudPushStudent(true);
       if(['home','homework','assignment'].includes(currentView))cloudPullStudent(true);
     },90000);
     /* 超过 7 天的录音音频自动从云端删掉（最多每 6 小时检查一次） */
@@ -3082,6 +3110,13 @@ if(typeof document!=='undefined')document.addEventListener('visibilitychange',()
   const u=store.get('user')||{};
   if(u.role==='student'&&['home','homework','assignment'].includes(currentView))cloudPullStudent(true);
 });
+/* 网络恢复时自动补传没传成功的数据并拉取新作业 */
+if(typeof window!=='undefined')window.addEventListener('online',()=>{
+  if(!CLOUD||!syncOn())return;
+  const u=store.get('user')||{};
+  if(u.role==='teacher')cloudPushClass(true);
+  else{if(syncSt().dirty)cloudPushStudent(true);cloudPullStudent(true);}
+});
 /* 学生端：连接 / 断开班级 */
 function bindStudentSync(){
   if(!CLOUD)return;
@@ -3090,7 +3125,11 @@ function bindStudentSync(){
   btn.onclick=async()=>{
     const room=CLOUD.normRoom(inp?inp.value:'');
     if(room.length<4){toast('班级码至少 4 位，请向老师确认','bad');return;}
-    CLOUD.setState({room,auto:true,lastErr:''});
+    const baseInp=$('#sync-base-join');
+    const rawBase=baseInp?baseInp.value.trim():'';
+    const customBase=rawBase?CLOUD.normBase(rawBase):'';
+    if(rawBase&&!customBase){toast('云端地址格式不对：需要以 https:// 开头，本机调试可用 http://localhost','bad');return;}
+    CLOUD.setState({room,auto:true,lastErr:'',dirty:false,base:customBase});
     ensureSyncTimer();
     btn.disabled=true;
     const ok=await cloudPullStudent(false);
@@ -3128,6 +3167,12 @@ function syncPanelHTML(){
     </div>
     <div class="small muted sync-status" style="margin-top:10px">${esc(syncStatusText())}</div>
     <div class="small muted" style="margin-top:4px">${esc(lastCleanText())}</div>
+    <details class="sync-adv">
+      <summary>高级：使用自己的云端存储（可选，长期开放更稳）</summary>
+      <div class="field" style="margin-top:8px;max-width:560px"><label>云端地址（留空 = 默认公共云端）</label>
+        <input id="sync-base" value="${esc(s.base||'')}" placeholder="如 https://你的域名/kv/ 或你的 kvdb 桶地址">
+        <div class="hint">当前使用：${esc(syncBaseText())}。长期使用建议自建：把项目里的 server.js 跑起来（见 README），把地址填成 <b>https://你的域名/kv/</b> 后点“保存并开启”；学生端在“高级”里填同一个地址。换地址不会删除云端旧数据。</div></div>
+    </details>
     <div id="sync-students" style="margin-top:14px"></div>
   </div>`;
 }
@@ -3139,7 +3184,11 @@ function bindTeacherSync(v){
   if(save)save.onclick=async()=>{
     const room=CLOUD.normRoom($('#sync-room').value);
     if(room.length<4){toast('班级码至少 4 位（建议 6 位）','bad');return;}
-    CLOUD.setState({room,auto:true,removed:syncSt().room===room?(syncSt().removed||[]):[],lastErr:'',hashClass:''});
+    const baseInp=$('#sync-base');
+    const rawBase=baseInp?baseInp.value.trim():'';
+    const customBase=rawBase?CLOUD.normBase(rawBase):'';
+    if(rawBase&&!customBase){toast('云端地址格式不对：需要以 https:// 开头，本机调试可用 http://localhost','bad');return;}
+    CLOUD.setState({room,auto:true,base:customBase,removed:syncSt().room===room?(syncSt().removed||[]):[],lastErr:'',dirty:false,hashClass:'',hashStu:''});
     ensureSyncTimer();
     const ok=await cloudPushClass(false,true);
     if(ok){toast('已开启加密同步，班级码 '+room,'good');tAssign(v);}
@@ -3149,7 +3198,7 @@ function bindTeacherSync(v){
   const test=$('#sync-test');
   if(test)test.onclick=async()=>{
     test.disabled=true;
-    try{await CLOUD.ping(syncRoom()||'PING');toast('连接正常，可以同步','good');}
+    try{await CLOUD.ping(syncRoom()||'PING');toast('连接正常，可以同步（'+syncBaseText()+'）','good');}
     catch(e){toast('连不上云端：'+(e.message||'网络错误'),'bad');}
     test.disabled=false;
   };
@@ -3351,6 +3400,7 @@ function renderLegalGate(){
 /* ===== 23. 全站页脚：每个页面滑到最下面都能看到合作标识 ===== */
 const PARTNER_FOOTER_HTML=`<footer class="site-footer partner-footer" role="contentinfo">
   <div class="pf-credit">老师：<b>黄子铭</b> · 开发者：<b>胡知行</b> · 开发者邮箱：<a href="mailto:felixhuzhixing@163.com">felixhuzhixing@163.com</a></div>
+  <div class="pf-oss">开源地址：<a href="https://github.com/felixhuzhixing123/yuwen-xiaoshufang" target="_blank" rel="noopener">GitHub · felixhuzhixing123/yuwen-xiaoshufang</a></div>
 </footer>`;
 function ensurePartnerFooter(){
   const app=document.getElementById('app');if(!app)return;

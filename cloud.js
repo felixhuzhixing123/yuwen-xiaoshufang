@@ -6,7 +6,9 @@
  */
 window.YWCloud=(function(){
   'use strict';
-  const BASE='https://kvdb.io/F2rfsR44EZJAuJBbXwJyNf/';
+  /* 默认公共云端（零配置试用）。可在老师端“高级：使用自己的云端存储”里换成自建/自己的存储，
+     也可在部署时改 window.YW_CLOUD_BASE（见 README 与 server.js）。接口兼容 kvdb 风格：GET 根路径列键、GET/PUT/DELETE 键。 */
+  const DEFAULT_BASE='https://kvdb.io/F2rfsR44EZJAuJBbXwJyNf/';
   const SK='yw_sync';
   const SALT='yw-xiaoshufang-v2-2026';
   const ITER=120000;
@@ -18,6 +20,18 @@ window.YWCloud=(function(){
     const s=Object.assign({},state(),p||{});
     try{localStorage.setItem(SK,JSON.stringify(s));}catch(e){}
     return s;
+  }
+  /* 校验并规整云端地址：只允许 https，或本机调试用的 http://localhost / 127.0.0.1；非法返回空串 */
+  function normBase(v){
+    let s=String(v||'').trim();
+    if(!s)return '';
+    if(!/^https:\/\//i.test(s)&&!/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(s))return '';
+    try{const u=new URL(s);if(!u.hostname)return '';}catch(e){return '';}
+    return s.endsWith('/')?s:s+'/';
+  }
+  function base(){
+    const own=normBase(state().base)||normBase(typeof window!=='undefined'&&window.YW_CLOUD_BASE);
+    return own||DEFAULT_BASE;
   }
   function isOn(){
     const s=state();
@@ -138,9 +152,9 @@ window.YWCloud=(function(){
   async function pullClass(room){
     room=normRoom(room);if(!room)return null;
     const n=await names(room);
-    const r=await raw('GET',BASE+n.cKey+'?_='+Date.now());
+    const r=await raw('GET',base()+n.cKey+'?_='+Date.now());
     if(r.status===404){
-      const old=await raw('GET',BASE+n.oldC+'?_='+Date.now());
+      const old=await raw('GET',base()+n.oldC+'?_='+Date.now());
       if(old.status===404)return null;
       if(!old.ok)throw new Error('云端读取失败 HTTP '+old.status);
       try{return JSON.parse(old.text);}catch(e){return null;}
@@ -161,11 +175,11 @@ window.YWCloud=(function(){
     payload.at=Date.now();
     const n=await names(room);
     const body=await encrypt(room,payload);
-    const r=await raw('PUT',BASE+n.cKey,body);
+    const r=await raw('PUT',base()+n.cKey,body);
     if(!r.ok)throw new Error('云端保存失败 HTTP '+r.status);
     setState({room,lastPush:Date.now(),lastErr:'',hashClass:hash});
     /* 迁移成功后删除旧版明文班级键（失败不影响使用） */
-    raw('DELETE',BASE+n.oldC,null,6000).catch(()=>{});
+    raw('DELETE',base()+n.oldC,null,6000).catch(()=>{});
     return {skipped:false};
   }
 
@@ -180,10 +194,10 @@ window.YWCloud=(function(){
     payload.at=Date.now();
     const n=await names(room,sid);
     const body=await encrypt(room,payload);
-    const r=await raw('PUT',BASE+n.sKey,body);
+    const r=await raw('PUT',base()+n.sKey,body);
     if(!r.ok)throw new Error('上报失败 HTTP '+r.status);
     setState({room,sid,lastPush:Date.now(),lastErr:'',hashStu:hash});
-    raw('DELETE',BASE+n.oldS,null,6000).catch(()=>{});
+    raw('DELETE',base()+n.oldS,null,6000).catch(()=>{});
     return {skipped:false};
   }
 
@@ -191,7 +205,7 @@ window.YWCloud=(function(){
   async function listStudents(room){
     room=normRoom(room);if(!room)return [];
     const n=await names(room);
-    const r=await raw('GET',BASE+'?_='+Date.now());
+    const r=await raw('GET',base()+'?_='+Date.now());
     if(!r.ok)throw new Error('云端读取失败 HTTP '+r.status);
     const all=r.text.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
     const newPre=n.cKey+'_';
@@ -200,13 +214,13 @@ window.YWCloud=(function(){
     const out=[];
     for(const k of keys){
       try{
-        const g=await raw('GET',BASE+k+'?_='+Date.now());
+        const g=await raw('GET',base()+k+'?_='+Date.now());
         if(g.ok&&g.text){const o=await decrypt(room,g.text);if(o&&o.sid)out.push(o);}
       }catch(e){/* 单个学生键损坏不影响全班列表 */}
     }
     for(const k of oldKeys){
       try{
-        const g=await raw('GET',BASE+k+'?_='+Date.now());
+        const g=await raw('GET',base()+k+'?_='+Date.now());
         if(g.ok&&g.text){const o=JSON.parse(g.text);if(o&&o.sid)out.push(o);}
       }catch(e){}
     }
@@ -223,15 +237,15 @@ window.YWCloud=(function(){
   async function deleteStudent(room,sid){
     room=normRoom(room);if(!room||!sid)return false;
     const n=await names(room,sid);
-    await raw('DELETE',BASE+n.sKey,null,7000).catch(()=>{});
-    await raw('DELETE',BASE+n.oldS,null,7000).catch(()=>{});
+    await raw('DELETE',base()+n.sKey,null,7000).catch(()=>{});
+    await raw('DELETE',base()+n.oldS,null,7000).catch(()=>{});
     /* 一并删除该学生的录音分片 */
     try{
       const pre=n.cKey+'_a_'+(await shaHex('sid:'+sid)).slice(0,32)+'_';
-      const r=await raw('GET',BASE+'?_='+Date.now());
+      const r=await raw('GET',base()+'?_='+Date.now());
       if(r.ok){
         const keys=r.text.split(/\r?\n/).map(s=>s.trim()).filter(k=>k.indexOf(pre)===0);
-        for(const k of keys){await raw('DELETE',BASE+k,null,6000).catch(()=>{});}
+        for(const k of keys){await raw('DELETE',base()+k,null,6000).catch(()=>{});}
       }
     }catch(e){}
     return true;
@@ -245,28 +259,28 @@ window.YWCloud=(function(){
   /* b64 为纯 base64（不含 data: 前缀）；返回 {parts,type} */
   async function pushAudio(room,sid,recId,b64,mime){
     room=normRoom(room);if(!room||!sid||!recId)throw new Error('缺少参数');
-    const base=await audioBase(room,sid,recId);
+    const ab=await audioBase(room,sid,recId);
     const total=Math.max(1,Math.ceil(b64.length/AUDIO_CHUNK));
     for(let i=0;i<total;i++){
       const part=b64.slice(i*AUDIO_CHUNK,(i+1)*AUDIO_CHUNK);
       const body=await encrypt(room,{i,total,d:part});
-      const r=await raw('PUT',BASE+base+'_'+i,body,20000);
+      const r=await raw('PUT',base()+ab+'_'+i,body,20000);
       if(!r.ok)throw new Error('录音上传失败 HTTP '+r.status+'（第 '+(i+1)+'/'+total+' 片）');
     }
-    await raw('PUT',BASE+base+'_meta',await encrypt(room,{total,type:mime||'audio/webm',size:b64.length,at:Date.now()}),12000);
+    await raw('PUT',base()+ab+'_meta',await encrypt(room,{total,type:mime||'audio/webm',size:b64.length,at:Date.now()}),12000);
     return {parts:total,type:mime||'audio/webm'};
   }
   /* 老师取回录音：返回 {type,blob,size} */
   async function pullAudio(room,sid,recId){
     room=normRoom(room);
-    const base=await audioBase(room,sid,recId);
-    const m=await raw('GET',BASE+base+'_meta?_='+Date.now(),null,12000);
+    const ab=await audioBase(room,sid,recId);
+    const m=await raw('GET',base()+ab+'_meta?_='+Date.now(),null,12000);
     if(!m.ok)throw new Error('云端没有这段录音（可能已被清理，或在别的班级码下上传）');
     const meta=await decrypt(room,m.text);
     if(!meta||!meta.total)throw new Error('录音信息损坏');
     let b64='';
     for(let i=0;i<meta.total;i++){
-      const g=await raw('GET',BASE+base+'_'+i+'?_='+Date.now(),null,20000);
+      const g=await raw('GET',base()+ab+'_'+i+'?_='+Date.now(),null,20000);
       if(!g.ok)throw new Error('第 '+(i+1)+' 片读取失败');
       const part=await decrypt(room,g.text);
       if(!part||typeof part.d!=='string')throw new Error('录音分片损坏');
@@ -277,12 +291,12 @@ window.YWCloud=(function(){
   }
   async function deleteAudio(room,sid,recId){
     room=normRoom(room);if(!room||!sid||!recId)return false;
-    const base=await audioBase(room,sid,recId);
-    const m=await raw('GET',BASE+base+'_meta?_='+Date.now(),null,10000).catch(()=>null);
+    const ab=await audioBase(room,sid,recId);
+    const m=await raw('GET',base()+ab+'_meta?_='+Date.now(),null,10000).catch(()=>null);
     let total=1;
     if(m&&m.ok){try{const meta=await decrypt(room,m.text);if(meta&&meta.total)total=meta.total;}catch(e){}}
-    for(let i=0;i<total;i++){await raw('DELETE',BASE+base+'_'+i,null,8000).catch(()=>{});}
-    await raw('DELETE',BASE+base+'_meta',null,8000).catch(()=>{});
+    for(let i=0;i<total;i++){await raw('DELETE',base()+ab+'_'+i,null,8000).catch(()=>{});}
+    await raw('DELETE',base()+ab+'_meta',null,8000).catch(()=>{});
     return true;
   }
 
@@ -290,7 +304,7 @@ window.YWCloud=(function(){
   async function deleteClass(room){
     room=normRoom(room);if(!room)return 0;
     const n=await names(room);
-    const r=await raw('GET',BASE+'?_='+Date.now());
+    const r=await raw('GET',base()+'?_='+Date.now());
     let keys=[];
     if(r.ok){
       keys=r.text.split(/\r?\n/).map(s=>s.trim()).filter(k=>
@@ -300,7 +314,7 @@ window.YWCloud=(function(){
     if(!keys.includes(n.cKey))keys.push(n.cKey);
     let done=0;
     for(const k of keys){
-      try{const d=await raw('DELETE',BASE+k,null,7000);if(d.ok||d.status===202||d.status===204)done++;}catch(e){}
+      try{const d=await raw('DELETE',base()+k,null,7000);if(d.ok||d.status===202||d.status===204)done++;}catch(e){}
     }
     setState({room:'',auto:false,hashClass:'',hashStu:'',removed:[]});
     return done;
@@ -311,7 +325,7 @@ window.YWCloud=(function(){
     room=normRoom(room);if(!room)return {students:0,audios:0,keys:0};
     cutoff=cutoff||(Date.now()-7*86400000);
     const n=await names(room);
-    const r=await raw('GET',BASE+'?_='+Date.now());
+    const r=await raw('GET',base()+'?_='+Date.now());
     if(!r.ok)throw new Error('云端读取失败 HTTP '+r.status);
     const all=r.text.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
     const stuKeys=all.filter(k=>k.indexOf(n.cKey+'_')===0&&k!==n.ping&&k.indexOf(n.cKey+'_a_')!==0);
@@ -320,13 +334,13 @@ window.YWCloud=(function(){
     const del=async k=>{
       if(removed.has(k))return;
       removed.add(k);
-      try{const d=await raw('DELETE',BASE+k,null,7000);if(d.ok||d.status===202||d.status===204)keys++;}catch(e){}
+      try{const d=await raw('DELETE',base()+k,null,7000);if(d.ok||d.status===202||d.status===204)keys++;}catch(e){}
     };
     /* 1. 学生记录：最后上报时间超过保留期 → 学生记录 + 他的全部录音分片一起删除 */
     for(const k of stuKeys){
       let o=null;
       try{
-        const g=await raw('GET',BASE+k+'?_='+Date.now());
+        const g=await raw('GET',base()+k+'?_='+Date.now());
         if(!g.ok||!g.text)continue;
         o=await decrypt(room,g.text);
       }catch(e){continue;}
@@ -357,13 +371,13 @@ window.YWCloud=(function(){
   async function ping(room){
     room=normRoom(room)||'PING';
     const n=await names(room);
-    const a=await raw('PUT',BASE+n.ping,{t:Date.now()},7000);
+    const a=await raw('PUT',base()+n.ping,{t:Date.now()},7000);
     if(!a.ok)throw new Error('HTTP '+a.status);
-    raw('DELETE',BASE+n.ping,null,7000).catch(()=>{});
+    raw('DELETE',base()+n.ping,null,7000).catch(()=>{});
     return true;
   }
 
-  return {state,setState,isOn,normRoom,
+  return {state,setState,isOn,normRoom,normBase,getBase:base,
     pullClass,pushClass,pushStudent,listStudents,
     deleteStudent,deleteClass,cleanupCloud,ping,pushAudio,pullAudio,deleteAudio};
 })();
