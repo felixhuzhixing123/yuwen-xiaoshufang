@@ -1,0 +1,25 @@
+name: sync-local-files
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download updated files and push
+        run: |
+          set -e
+          curl -fsSL -o app.js "https://aka.doubaocdn.com/s/AhWKB4Blyd"
+          curl -fsSL -o styles.css "https://aka.doubaocdn.com/s/z54Q29C62P"
+          test "$(wc -c < app.js)" -eq 326532
+          test "$(wc -c < styles.css)" -eq 73100
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app.js styles.css
+          git rm .github/workflows/sync-local.yml
+          git commit -m "同步更新：作业精细到单元课文知识点与录音拍照复习任务流"
+          git push origin HEAD:main
